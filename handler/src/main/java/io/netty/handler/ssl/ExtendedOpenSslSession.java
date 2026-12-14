@@ -17,8 +17,12 @@ package io.netty.handler.ssl;
 
 import io.netty.util.internal.EmptyArrays;
 
+import java.security.NoSuchAlgorithmException;
 import java.security.Principal;
+import java.security.Signature;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -39,11 +43,26 @@ abstract class ExtendedOpenSslSession extends ExtendedSSLSession implements Open
     // TODO: use OpenSSL API to actually fetch the real data but for now just do what Conscrypt does:
     // https://github.com/google/conscrypt/blob/1.2.0/common/
     // src/main/java/org/conscrypt/Java7ExtendedSSLSession.java#L32
-    private static final String[] LOCAL_SUPPORTED_SIGNATURE_ALGORITHMS = {
-            "SHA512withRSA", "SHA512withECDSA", "SHA384withRSA", "SHA384withECDSA", "SHA256withRSA",
-            "SHA256withECDSA", "SHA224withRSA", "SHA224withECDSA", "SHA1withRSA", "SHA1withECDSA",
-            "RSASSA-PSS",
-    };
+    private static final String[] LOCAL_SUPPORTED_SIGNATURE_ALGORITHMS = localSupportedSignatureAlgorithms();
+
+    private static String[] localSupportedSignatureAlgorithms() {
+        List<String> algorithms = new ArrayList<String>(Arrays.asList(
+                "SHA512withRSA", "SHA512withECDSA", "SHA384withRSA", "SHA384withECDSA", "SHA256withRSA",
+                "SHA256withECDSA", "SHA224withRSA", "SHA224withECDSA", "SHA1withRSA", "SHA1withECDSA",
+                "RSASSA-PSS"));
+        // The JDK trust manager checks every certificate signature in a chain against these algorithms, so a
+        // trusted chain signed with any other algorithm fails. Only list the algorithms that this JDK can verify,
+        // as the signatures are still verified by the JDK.
+        for (String algorithm : new String[] { "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" }) {
+            try {
+                Signature.getInstance(algorithm);
+                algorithms.add(algorithm);
+            } catch (NoSuchAlgorithmException ignore) {
+                // Not supported by this JDK.
+            }
+        }
+        return algorithms.toArray(EmptyArrays.EMPTY_STRINGS);
+    }
 
     private final OpenSslInternalSession wrapped;
 
