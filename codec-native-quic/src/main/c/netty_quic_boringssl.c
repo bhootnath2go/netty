@@ -861,6 +861,16 @@ static jbyteArray netty_boringssl_SSL_getAlpnSelected(JNIEnv* env, const SSL* ss
     return bytes;
 }
 
+// Clears a Java exception raised by a callback's own Java call or by building its arguments, so it never stays
+// pending into a later, unrelated Java callback or native call. Returns 1 if an exception was cleared.
+static int quic_clear_callback_exception(JNIEnv* e) {
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        (*e)->ExceptionClear(e);
+        return 1;
+    }
+    return 0;
+}
+
 void quic_SSL_info_callback(const SSL *ssl, int type, int value) {
     if (type == SSL_CB_HANDSHAKE_DONE) {
         SSL_CTX* ctx = SSL_get_SSL_CTX(ssl);
@@ -878,20 +888,58 @@ void quic_SSL_info_callback(const SSL *ssl, int type, int value) {
             return;
         }
 
-        jbyteArray session_id = netty_boringssl_SSL_getSessionId(e, ssl);
-        jstring cipher = netty_boringssl_SSL_getCipher(e, ssl);
-        jstring version = netty_boringssl_SSL_getVersion(e, ssl);
-        jbyteArray peerCert = netty_boringssl_SSL_getPeerCertificate(e, ssl);
-        jobjectArray certChain = netty_boringssl_SSL_getPeerCertChain(e, ssl);
-        jlong creationTime = netty_boringssl_SSL_getTime(e, ssl);
-        jlong timeout = netty_boringssl_SSL_getTimeout(e, ssl);
-        jbyteArray alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
-        jboolean sessionReused = SSL_session_reused((SSL *) ssl) == 1 ? JNI_TRUE : JNI_FALSE;
+        // Never call into Java while an exception is already pending.
+        if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+            return;
+        }
+
+        jbyteArray session_id = NULL;
+        jstring cipher = NULL;
+        jstring version = NULL;
+        jbyteArray peerCert = NULL;
+        jobjectArray certChain = NULL;
+        jbyteArray alpnSelected = NULL;
+        jlong creationTime = 0;
+        jlong timeout = 0;
+        jboolean sessionReused = JNI_FALSE;
+
+        // Each argument is built only if the previous one did not fail with a pending exception (such as an
+        // OutOfMemoryError). If any fails, the callback is not invoked with incomplete arguments.
+        session_id = netty_boringssl_SSL_getSessionId(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        cipher = netty_boringssl_SSL_getCipher(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        version = netty_boringssl_SSL_getVersion(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        peerCert = netty_boringssl_SSL_getPeerCertificate(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        certChain = netty_boringssl_SSL_getPeerCertChain(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        creationTime = netty_boringssl_SSL_getTime(e, ssl);
+        timeout = netty_boringssl_SSL_getTimeout(e, ssl);
+        alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
+        if (quic_clear_callback_exception(e)) {
+            goto done;
+        }
+        sessionReused = SSL_session_reused((SSL *) ssl) == 1 ? JNI_TRUE : JNI_FALSE;
 
         // Execute the java callback
         (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
                  (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+        // A failure of the completion notification stays local: the handshake outcome is unchanged.
+        quic_clear_callback_exception(e);
 
+done:
         NETTY_JNI_UTIL_DELETE_LOCAL(e, session_id);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, cipher);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, version);
@@ -976,16 +1024,25 @@ void keylog_callback(const SSL* ssl, const char* line) {
         return;
     }
 
+    // Never call into Java while an exception is already pending.
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        return;
+    }
+
     jstring keyString = NULL;
     if (line != NULL) {
         keyString = (*e)->NewStringUTF(e, line);
         if (keyString == NULL) {
+            // The allocation failed: drop this optional key log line.
+            quic_clear_callback_exception(e);
             return;
         }
     }
 
     // Execute the java callback
     (*e)->CallVoidMethod(e, keylogCallback, keylogCallbackMethod, (jlong) ssl, keyString);
+    // Key logging is optional, so its failure must never reach the handshake or a later call.
+    quic_clear_callback_exception(e);
 
     NETTY_JNI_UTIL_DELETE_LOCAL(e, keyString);
 }
@@ -1008,6 +1065,11 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
         return 0;
     }
 
+    // Never call into Java while an exception is already pending: behave as if no session could be saved.
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        return 0;
+    }
+
     uint8_t *session_data = NULL;
     size_t session_data_len = 0;
     if (SSL_SESSION_to_bytes(session, &session_data, &session_data_len) == 0) {
@@ -1021,6 +1083,7 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
     OPENSSL_free((void *)session_data);
     if (sessionBytes == NULL) {
         // Get session error
+        quic_clear_callback_exception(e);
         return 0;
     }
 
@@ -1032,12 +1095,19 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
     SSL_get_peer_quic_transport_params((SSL*) ssl, &peer_params, &peer_params_len);
     if (peer_params_len != 0) {
         peerParamsBytes = to_byte_array(e, (uint8_t *) peer_params, peer_params_len);
+        if (quic_clear_callback_exception(e)) {
+            // The allocation failed: do not save a session with incomplete data.
+            NETTY_JNI_UTIL_DELETE_LOCAL(e, sessionBytes);
+            return 0;
+        }
     }
 
     jboolean singleUse = SSL_SESSION_should_be_single_use(session) == 1 ? JNI_TRUE : JNI_FALSE;
 
     // Execute the java callback
     (*e)->CallVoidMethod(e, sessionCallback, sessionCallbackMethod, (jlong) ssl, (jlong) SSL_SESSION_get_time(session), (jlong) SSL_SESSION_get_timeout(session), sessionBytes, singleUse, peerParamsBytes);
+    // A failure to save the session is non-fatal, as if no session was saved.
+    quic_clear_callback_exception(e);
 
     NETTY_JNI_UTIL_DELETE_LOCAL(e, sessionBytes);
     NETTY_JNI_UTIL_DELETE_LOCAL(e, peerParamsBytes);
@@ -1443,8 +1513,17 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
         return 0;
     }
 
+    // Never call into Java while an exception is already pending: behave as if no ticket key is available.
+    if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
+        return 0;
+    }
+
     if (enc) { /* create new session */
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, NULL);
+        if (quic_clear_callback_exception(env)) {
+            // The key lookup failed: issue no ticket, as when no ticket key is configured.
+            return 0;
+        }
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);
             if (keyLen != SSL_SESSION_TICKET_KEY_LEN) {
@@ -1456,6 +1535,7 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
 
             uint8_t* data = (uint8_t*) (*env)->GetByteArrayElements(env, key, 0);
             if (data == NULL) {
+                quic_clear_callback_exception(env);
                 return -1;
             }
             memcpy(key_name, data + SSL_SESSION_TICKET_KEY_NAME_OFFSET, SSL_SESSION_TICKET_KEY_NAME_LEN);
@@ -1472,9 +1552,20 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
         return 0;
     } else { /* retrieve session */
         jbyteArray name = to_byte_array(env, (uint8_t*) key_name, 16);
+        if (name == NULL) {
+            // The allocation failed: do not look up the key with incomplete arguments. No match means a full
+            // handshake.
+            quic_clear_callback_exception(env);
+            return 0;
+        }
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, name);
 
         NETTY_JNI_UTIL_DELETE_LOCAL(env, name);
+
+        if (quic_clear_callback_exception(env)) {
+            // The key lookup failed: treat the ticket as not matching, so a full handshake is used.
+            return 0;
+        }
 
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);
@@ -1484,6 +1575,7 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
 
             uint8_t* data = (uint8_t*) (*env)->GetByteArrayElements(env, key, 0);
             if (data == NULL) {
+                quic_clear_callback_exception(env);
                 return -1;
             }
             // The first byte is used to encode if the key needs to be upgraded.

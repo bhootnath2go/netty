@@ -15,10 +15,14 @@
  */
 package io.netty.handler.codec.quic;
 
+import io.netty.util.internal.logging.InternalLogger;
+import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import javax.net.ssl.SSLEngine;
 
 final class BoringSSLKeylogCallback {
+
+    private static final InternalLogger logger = InternalLoggerFactory.getInstance(BoringSSLKeylogCallback.class);
 
     private final QuicheQuicSslEngineMap engineMap;
     private final BoringSSLKeylog keylog;
@@ -32,7 +36,15 @@ final class BoringSSLKeylogCallback {
     void logKey(long ssl, String key) {
         SSLEngine engine = engineMap.get(ssl);
         if (engine != null) {
-            keylog.logKey(engine, key);
+            try {
+                keylog.logKey(engine, key);
+            } catch (Throwable cause) {
+                // Key logging is optional, so a failing key logger must not break the handshake. Only the class
+                // names are logged: the exception message or stack trace could contain the key line, which must
+                // never be written to the log.
+                logger.warn("Key logger {} failed with {}; the key log line was dropped.",
+                        keylog.getClass().getName(), cause.getClass().getName());
+            }
         }
     }
 }
