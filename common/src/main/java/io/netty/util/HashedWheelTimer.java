@@ -373,12 +373,18 @@ public class HashedWheelTimer implements Timer {
         }
 
         // Wait until the startTime is initialized by the worker.
+        boolean interrupted = false;
         while (startTime == 0) {
             try {
                 startTimeInitialized.await();
             } catch (InterruptedException ignore) {
-                // Ignore - it will be ready very soon.
+                // Keep waiting - it will be ready very soon - but remember the interrupt so we can restore it.
+                interrupted = true;
             }
+        }
+        if (interrupted) {
+            // Restore the interrupt status of the caller.
+            Thread.currentThread().interrupt();
         }
     }
 
