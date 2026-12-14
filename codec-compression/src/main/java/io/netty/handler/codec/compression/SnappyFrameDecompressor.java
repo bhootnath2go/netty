@@ -44,8 +44,10 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
     private static final int MIN_UNCOMPRESSED_DATA_SIZE = 4;
     // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
     private static final int MAX_DECOMPRESSED_DATA_SIZE = 65536;
-    // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
-    private static final int MAX_COMPRESSED_CHUNK_SIZE = 16777216 - 1;
+    // Inclusive ceiling on the declared length of a compressed-data chunk, counting its 4-byte masked checksum.
+    // A valid chunk decodes to at most MAX_DECOMPRESSED_DATA_SIZE bytes, so a larger declaration is rejected from
+    // the chunk header instead of buffering up to 16 MiB of input.
+    private static final int MAX_COMPRESSED_CHUNK_SIZE = 393225;
     // A compressed chunk contains a 4-byte masked checksum followed by a Snappy stream.
     private static final int MIN_COMPRESSED_CHUNK_SIZE = 5;
 
