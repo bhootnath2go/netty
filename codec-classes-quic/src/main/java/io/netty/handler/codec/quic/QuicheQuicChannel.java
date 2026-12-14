@@ -60,7 +60,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.AlreadyConnectedException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.ConnectionPendingException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -375,11 +377,21 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 fileName = configuration.path();
             }
 
-            if (!Quiche.quiche_conn_set_qlog_path(connection.address(), fileName,
-                    configuration.logTitle(), configuration.logDescription())) {
+            if (!Quiche.quiche_conn_set_qlog_path(connection.address(), toNulTerminatedUtf8(fileName),
+                    toNulTerminatedUtf8(configuration.logTitle()),
+                    toNulTerminatedUtf8(configuration.logDescription()))) {
                 logger.info("Unable to create qlog file: {} ", fileName);
             }
         }
+    }
+
+    /**
+     * Encodes {@code value} as standard UTF-8 followed by a single zero byte, the form quiche expects for C strings.
+     * JNI's modified UTF-8 is not used because quiche rejects its encoding of supplementary characters.
+     */
+    private static byte[] toNulTerminatedUtf8(String value) {
+        byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
+        return Arrays.copyOf(utf8, utf8.length + 1);
     }
 
     void connectNow(Function<QuicChannel, ? extends QuicSslEngine> engineProvider, Executor sslTaskExecutor,

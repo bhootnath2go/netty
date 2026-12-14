@@ -366,18 +366,57 @@ static jboolean netty_quiche_version_is_supported(JNIEnv* env, jclass clazz, jin
     return quiche_version_is_supported(version) == true ? JNI_TRUE : JNI_FALSE;
 }
 
-static jboolean netty_quiche_conn_set_qlog_path(JNIEnv* env, jclass clazz, jlong conn, jstring path,
-                          jstring log_title, jstring log_desc) {
-    const char *nativePath = (*env)->GetStringUTFChars(env, path, 0);
-    const char *nativeLogTitle = (*env)->GetStringUTFChars(env, log_title, 0);
-    const char *nativeLogDesc = (*env)->GetStringUTFChars(env, log_desc, 0);
-    bool ret = quiche_conn_set_qlog_path((quiche_conn *) conn, nativePath,
-                          nativeLogTitle, nativeLogDesc);
-    (*env)->ReleaseStringUTFChars(env, path, nativePath);
-    (*env)->ReleaseStringUTFChars(env, log_title, nativeLogTitle);
-    (*env)->ReleaseStringUTFChars(env, log_desc, nativeLogDesc);
+// Returns the elements of a byte array that holds a NUL-terminated C string, or NULL when the array is NULL, empty,
+// cannot be read or does not end with a zero byte. A non-NULL result must be released with JNI_ABORT.
+static jbyte* netty_quiche_get_c_string_bytes(JNIEnv* env, jbyteArray array) {
+    if (array == NULL) {
+        return NULL;
+    }
+    jsize len = (*env)->GetArrayLength(env, array);
+    if (len <= 0) {
+        return NULL;
+    }
+    jbyte* bytes = (*env)->GetByteArrayElements(env, array, 0);
+    if (bytes == NULL) {
+        return NULL;
+    }
+    if (bytes[len - 1] != 0) {
+        (*env)->ReleaseByteArrayElements(env, array, bytes, JNI_ABORT);
+        return NULL;
+    }
+    return bytes;
+}
 
-    return ret == true ? JNI_TRUE : JNI_FALSE;
+// path, log_title and log_desc are standard UTF-8 encoded and NUL-terminated. JNI's modified UTF-8
+// (GetStringUTFChars) is not used because quiche rejects its encoding of supplementary characters.
+static jboolean netty_quiche_conn_set_qlog_path(JNIEnv* env, jclass clazz, jlong conn, jbyteArray path,
+                          jbyteArray log_title, jbyteArray log_desc) {
+    jboolean ret = JNI_FALSE;
+    jbyte* nativePath = netty_quiche_get_c_string_bytes(env, path);
+    jbyte* nativeLogTitle = NULL;
+    jbyte* nativeLogDesc = NULL;
+
+    if (nativePath != NULL) {
+        nativeLogTitle = netty_quiche_get_c_string_bytes(env, log_title);
+    }
+    if (nativeLogTitle != NULL) {
+        nativeLogDesc = netty_quiche_get_c_string_bytes(env, log_desc);
+    }
+    if (nativeLogDesc != NULL) {
+        ret = quiche_conn_set_qlog_path((quiche_conn *) conn, (const char *) nativePath,
+                          (const char *) nativeLogTitle, (const char *) nativeLogDesc) ? JNI_TRUE : JNI_FALSE;
+    }
+
+    if (nativeLogDesc != NULL) {
+        (*env)->ReleaseByteArrayElements(env, log_desc, nativeLogDesc, JNI_ABORT);
+    }
+    if (nativeLogTitle != NULL) {
+        (*env)->ReleaseByteArrayElements(env, log_title, nativeLogTitle, JNI_ABORT);
+    }
+    if (nativePath != NULL) {
+        (*env)->ReleaseByteArrayElements(env, path, nativePath, JNI_ABORT);
+    }
+    return ret;
 }
 
 static jint netty_quiche_negotiate_version(JNIEnv* env, jclass clazz, jlong scid, jint scid_len, jlong dcid, jint dcid_len, jlong out, jint out_len) {
@@ -1249,7 +1288,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "quiche_version_is_supported", "(I)Z", (void *) netty_quiche_version_is_supported },
   { "quiche_negotiate_version", "(JIJIJI)I", (void *) netty_quiche_negotiate_version },
   { "quiche_retry", "(JIJIJIJIIJI)I", (void *) netty_quiche_retry },
-  { "quiche_conn_set_qlog_path", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z", (void *) netty_quiche_conn_set_qlog_path },
+  { "quiche_conn_set_qlog_path", "(J[B[B[B)Z", (void *) netty_quiche_conn_set_qlog_path },
   { "quiche_conn_send_quantum", "(J)I", (void *) netty_quiche_conn_send_quantum },
   { "quiche_conn_trace_id", "(J)[B", (void *) netty_quiche_conn_trace_id },
   { "quiche_conn_source_id", "(J)[B", (void *) netty_quiche_conn_source_id },

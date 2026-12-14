@@ -34,11 +34,22 @@ public final class QLogConfiguration {
      *                          directory the filename will be generated
      * @param logTitle          the title to use when logging.
      * @param logDescription    the description to use when logging.
+     * @throws IllegalArgumentException if {@code path}, {@code logTitle} or {@code logDescription} contains a
+     *                                  NUL character.
      */
     public QLogConfiguration(String path, String logTitle, String logDescription) {
-        this.path = Objects.requireNonNull(path, "path");
-        this.logTitle = Objects.requireNonNull(logTitle, "logTitle");
-        this.logDescription = Objects.requireNonNull(logDescription, "logDescription");
+        this.path = checkNoNul(Objects.requireNonNull(path, "path"), "path");
+        this.logTitle = checkNoNul(Objects.requireNonNull(logTitle, "logTitle"), "logTitle");
+        this.logDescription = checkNoNul(Objects.requireNonNull(logDescription, "logDescription"),
+                "logDescription");
+    }
+
+    private static String checkNoNul(String value, String name) {
+        // The value is handed to native code as a NUL-terminated string, so an embedded NUL would truncate it.
+        if (value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException(name + " must not contain a NUL character");
+        }
+        return value;
     }
 
     /**

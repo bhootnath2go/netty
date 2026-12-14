@@ -352,8 +352,12 @@ final class Quiche {
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/master/include/quiche.h#L248">
      *     quiche_conn_set_qlog_path</a>.
+     * <p>
+     * {@code path}, {@code logTitle} and {@code logDescription} must each be standard UTF-8 encoded and end with a
+     * single zero byte.
      */
-    static native boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription);
+    static native boolean quiche_conn_set_qlog_path(long connAddr, byte[] path, byte[] logTitle,
+                                                    byte[] logDescription);
 
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L249">quiche_conn_recv</a>.
