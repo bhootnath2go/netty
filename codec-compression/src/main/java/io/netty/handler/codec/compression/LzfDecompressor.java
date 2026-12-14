@@ -178,18 +178,22 @@ public final class LzfDecompressor extends InputBufferingDecompressor {
         final int originalLength = this.originalLength;
 
         if (isCompressed) {
-            ByteBuf arrayView;
-            if (!in.hasArray()) {
-                arrayView = allocator.heapBuffer(chunkLength, chunkLength);
-                arrayView.writeBytes(in, in.readerIndex(), chunkLength);
-            } else {
-                arrayView = in;
-            }
-            final byte[] inputArray = arrayView.array();
-            final int inPos = arrayView.arrayOffset() + arrayView.readerIndex();
-
+            // A heap copy of the input when it has no backing array. It is owned here and released on every path,
+            // including a failure while copying into it or accessing its array.
+            ByteBuf staging = null;
             ByteBuf uncompressed = null;
             try {
+                final ByteBuf arrayView;
+                if (!in.hasArray()) {
+                    staging = allocator.heapBuffer(chunkLength, chunkLength);
+                    staging.writeBytes(in, in.readerIndex(), chunkLength);
+                    arrayView = staging;
+                } else {
+                    arrayView = in;
+                }
+                final byte[] inputArray = arrayView.array();
+                final int inPos = arrayView.arrayOffset() + arrayView.readerIndex();
+
                 uncompressed = allocator.heapBuffer(originalLength, originalLength);
                 final byte[] outputArray = uncompressed.array();
                 final int outPos = uncompressed.arrayOffset() + uncompressed.writerIndex();
@@ -208,8 +212,8 @@ public final class LzfDecompressor extends InputBufferingDecompressor {
                 if (uncompressed != null) {
                     uncompressed.release();
                 }
-                if (arrayView != in) {
-                    arrayView.release();
+                if (staging != null) {
+                    staging.release();
                 }
             }
         } else {

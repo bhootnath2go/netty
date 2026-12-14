@@ -462,6 +462,80 @@ public final class Snappy {
     }
 
     /**
+     * Reads the length varint at the start of a complete Snappy block. Unlike {@link #readPreamble(ByteBuf)} the
+     * block is known to be complete, so running out of bytes before the varint ends is a malformed block.
+     *
+     * @param in The complete block, positioned at its preamble
+     * @return The decoded length the preamble declares
+     * @throws DecompressionException If the preamble is incomplete or longer than 4 bytes
+     */
+    static int readCompletePreamble(ByteBuf in) {
+        int length = 0;
+        for (int byteIndex = 0; byteIndex < 4; byteIndex++) {
+            if (!in.isReadable()) {
+                throw new DecompressionException("Incomplete preamble");
+            }
+            int current = in.readUnsignedByte();
+            length |= (current & 0x7f) << byteIndex * 7;
+            if ((current & 0x80) == 0) {
+                return length;
+            }
+        }
+        throw new DecompressionException("Preamble is greater than 4 bytes");
+    }
+
+    /**
+     * Decodes the elements of a complete Snappy block whose preamble has already been read with
+     * {@link #readCompletePreamble(ByteBuf)}. Every readable byte of {@code in} must belong to a complete literal or
+     * copy, and the elements must decode to exactly {@code expectedLength} bytes.
+     *
+     * @param in The rest of the block after its preamble; it is fully consumed on success
+     * @param expectedLength The decoded length the preamble declares
+     * @param out The buffer to append the decoded bytes to
+     * @throws DecompressionException If an element is truncated or invalid, or the decoded length differs from
+     *     {@code expectedLength}
+     */
+    static void decodeCompleteBlock(ByteBuf in, int expectedLength, ByteBuf out) {
+        int written = 0;
+        while (in.isReadable()) {
+            byte tag = in.readByte();
+            int elementWritten;
+            try {
+                switch (tag & 0x03) {
+                case LITERAL:
+                    elementWritten = decodeLiteral(tag, in, out);
+                    break;
+                case COPY_1_BYTE_OFFSET:
+                    elementWritten = decodeCopyWith1ByteOffset(tag, in, out, written);
+                    break;
+                case COPY_2_BYTE_OFFSET:
+                    elementWritten = decodeCopyWith2ByteOffset(tag, in, out, written);
+                    break;
+                default:
+                    elementWritten = decodeCopyWith4ByteOffset(tag, in, out, written);
+                    break;
+                }
+            } catch (IndexOutOfBoundsException e) {
+                // The output buffer is bounded, so an element that would exceed it overruns the declared length.
+                throw new DecompressionException("Decoded data exceeds the length in the preamble: " +
+                        expectedLength, e);
+            }
+            if (elementWritten == NOT_ENOUGH_INPUT) {
+                throw new DecompressionException("Compressed block ends partway through a literal or copy");
+            }
+            written += elementWritten;
+            if (written > expectedLength) {
+                throw new DecompressionException("Decoded data exceeds the length in the preamble: " +
+                        expectedLength);
+            }
+        }
+        if (written != expectedLength) {
+            throw new DecompressionException("Decoded " + written + " bytes but the preamble declares " +
+                    expectedLength);
+        }
+    }
+
+    /**
      * Reads a literal from the input buffer directly to the output buffer.
      * A "literal" is an uncompressed segment of data stored directly in the
      * byte stream.

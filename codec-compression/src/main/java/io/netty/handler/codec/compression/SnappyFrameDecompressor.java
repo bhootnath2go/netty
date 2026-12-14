@@ -49,7 +49,6 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
     // A compressed chunk contains a 4-byte masked checksum followed by a Snappy stream.
     private static final int MIN_COMPRESSED_CHUNK_SIZE = 5;
 
-    private final Snappy snappy = new Snappy();
     private final boolean validateChecksums;
 
     private boolean started;
@@ -206,26 +205,22 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
 
                     in.skipBytes(4);
                     int checksum = in.readIntLE();
+                    // The chunk is complete, so consume all of it here: no byte of its content may be read again
+                    // as part of a following chunk, whatever it decodes to.
+                    ByteBuf compressed = in.readSlice(chunkLength - 4);
 
-                    int uncompressedSize = snappy.getPreamble(in);
+                    int uncompressedSize = Snappy.readCompletePreamble(compressed);
                     if (uncompressedSize > MAX_DECOMPRESSED_DATA_SIZE) {
                         throw new DecompressionException("Received COMPRESSED_DATA that contains" +
                                 " uncompressed data that exceeds " + MAX_DECOMPRESSED_DATA_SIZE + " bytes");
                     }
 
-                    ByteBuf uncompressed = allocator.buffer(uncompressedSize, MAX_DECOMPRESSED_DATA_SIZE);
+                    // Bounded by the declared size, so the decoded data can never grow past it.
+                    ByteBuf uncompressed = allocator.buffer(uncompressedSize, uncompressedSize);
                     try {
+                        Snappy.decodeCompleteBlock(compressed, uncompressedSize, uncompressed);
                         if (validateChecksums) {
-                            int oldWriterIndex = in.writerIndex();
-                            try {
-                                in.writerIndex(in.readerIndex() + chunkLength - 4);
-                                snappy.decode(in, uncompressed);
-                            } finally {
-                                in.writerIndex(oldWriterIndex);
-                            }
                             validateChecksum(checksum, uncompressed, 0, uncompressed.writerIndex());
-                        } else {
-                            snappy.decode(in.readSlice(chunkLength - 4), uncompressed);
                         }
                         pendingOutput = uncompressed;
                         uncompressed = null;
@@ -234,7 +229,6 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
                             uncompressed.release();
                         }
                     }
-                    snappy.reset();
                     return;
             }
         }
